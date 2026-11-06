@@ -1227,6 +1227,122 @@ Base.@nospecializeinfer @noinline function dot_general(
     return TracedRArray{resT,length(ressize)}((), res, ressize)
 end
 
+"""
+    scaled_dot(
+        lhs, rhs, lhs_scale, rhs_scale;
+        contracting_dimensions, batching_dimensions=([], []), result_type=Float32,
+    )
+
+`dot_general` of block-scaled operands: each element of `lhs` is multiplied by its block's
+scale in `lhs_scale`, and likewise for `rhs`. A scale has its operand's size along every
+dimension except the contracting one, where the operand's size is a whole multiple of the
+scale's: the block size. MXFP8 is `Float8_E4M3FN` or `Float8_E5M2` elements with
+`Float8_E8M0FNU` scales per 32; MXFP4 is `Float4_E2M1FN` with the same scales; NVFP4 is
+`Float4_E2M1FN` with `Float8_E4M3FN` scales per 16 (apply its per-tensor scale to the
+result).
+
+Emitted as XLA's `xla.scaled_dot` composite. XLA's GPU compiler replaces it with its
+scaled-dot op, run by Triton or cuDNN where they support the types and dimensions; other
+backends run the decomposition, which dequantizes to `Float32`. One contracting dimension
+and at most one batching dimension, as XLA's rewrite requires.
+"""
+@noinline function scaled_dot(
+    lhs::TracedRArray{T1,N1},
+    rhs::TracedRArray{T2,N2},
+    lhs_scale::TracedRArray{S1,N1},
+    rhs_scale::TracedRArray{S2,N2};
+    contracting_dimensions,
+    batching_dimensions=(Int[], Int[]),
+    result_type::Type=Float32,
+    location=mlir_stacktrace("scaled_dot", @__FILE__, @__LINE__),
+) where {T1,T2,S1,S2,N1,N2}
+    lhs_contracting, rhs_contracting = collect.(Int, contracting_dimensions)
+    lhs_batching, rhs_batching = collect.(Int, batching_dimensions)
+    length(lhs_contracting) == length(rhs_contracting) == 1 || throw(
+        ArgumentError(
+            "scaled_dot takes one contracting dimension, got $contracting_dimensions"
+        ),
+    )
+    length(lhs_batching) == length(rhs_batching) <= 1 || throw(
+        ArgumentError(
+            "scaled_dot takes at most one batching dimension, got $batching_dimensions"
+        ),
+    )
+    for (x, scale, k) in
+        ((lhs, lhs_scale, only(lhs_contracting)), (rhs, rhs_scale, only(rhs_contracting)))
+        for d in 1:ndims(x)
+            if d == k
+                size(x, d) % size(scale, d) == 0 || throw(
+                    DimensionMismatch(
+                        "contracting size $(size(x, d)) is not a multiple of the scale's $(size(scale, d))",
+                    ),
+                )
+            elseif size(x, d) != size(scale, d)
+                throw(
+                    DimensionMismatch(
+                        "scale size $(size(scale)) differs from operand size $(size(x)) outside the contracting dimension",
+                    ),
+                )
+            end
+        end
+    end
+
+    function decomposition(lhs, rhs, lhs_scale, rhs_scale)
+        lhs = dequantize_blocks(lhs, lhs_scale, only(lhs_contracting))
+        rhs = dequantize_blocks(rhs, rhs_scale, only(rhs_contracting))
+        res = dot_general(
+            lhs,
+            rhs;
+            contracting_dimensions=(lhs_contracting, rhs_contracting),
+            batching_dimensions=(lhs_batching, rhs_batching),
+        )
+        return convert(TracedRArray{result_type,ndims(res)}, res)
+    end
+
+    dimension_numbers = MLIR.IR.Attribute(
+        MLIR.IR.Attribute[
+            MLIR.IR.Attribute(
+                MLIR.IR.Attribute[
+                    MLIR.IR.Attribute(
+                        MLIR.IR.Attribute[MLIR.IR.Attribute(d - 1) for d in dims]
+                    ) for dims in pair
+                ],
+            ) for pair in ((lhs_contracting, rhs_contracting), (lhs_batching, rhs_batching))
+        ],
+    )
+    return composite(
+        decomposition,
+        lhs,
+        rhs,
+        lhs_scale,
+        rhs_scale;
+        name="xla.scaled_dot",
+        attributes=Dict("dimension_numbers" => dimension_numbers),
+        location,
+    )
+end
+
+# `x` times its scales, each repeated over a block along dimension `k`, in Float32
+function dequantize_blocks(
+    x::TracedRArray{T,N}, scale::TracedRArray{S,N}, k::Int
+) where {T,S,N}
+    block = size(x, k) ÷ size(scale, k)
+    x = convert(TracedRArray{Float32,N}, x)
+    scale = convert(TracedRArray{Float32,N}, scale)
+    if block != 1
+        # insert a block dimension before k (column-major: position within a block varies
+        # fastest), broadcast into it, and merge it back
+        blocked = (size(scale)[1:(k - 1)]..., 1, size(scale)[k:end]...)
+        scale = broadcast_in_dim(
+            reshape(scale, blocked...),
+            collect(1:(N + 1)),
+            [size(scale)[1:(k - 1)]..., block, size(scale, k), size(scale)[(k + 1):end]...],
+        )
+        scale = reshape(scale, size(x)...)
+    end
+    return multiply(x, scale)
+end
+
 # parallel ops
 @noinline function partition_id(;
     location=mlir_stacktrace("partition_id", @__FILE__, @__LINE__)
@@ -3280,6 +3396,82 @@ result = Ops.case(
     end
 
     return corrected_traced_results
+end
+
+"""
+    composite(f, args...; name, attributes=nothing, version=0)
+
+A `stablehlo.composite` op named `name` over the traced arrays and numbers `args`, with
+`f(args...)` traced into a private function as its decomposition. A compiler that knows
+`name` may replace the op with its own implementation; any other runs the decomposition.
+`attributes` is a `Dict` of MLIR attributes describing the op to that compiler.
+
+`f` must return one traced array or number, and may use only its arguments: values traced
+outside it do not exist inside the decomposition.
+"""
+@noinline function composite(
+    f,
+    args::Union{TracedRArray,TracedRNumber}...;
+    name::AbstractString,
+    attributes::Union{Nothing,Dict}=nothing,
+    version::Integer=0,
+    location=mlir_stacktrace("composite", @__FILE__, @__LINE__),
+)
+    in_tys = MLIR.IR.Type[mlir_type(arg) for arg in args]
+    body = MLIR.IR.Block(in_tys, MLIR.IR.Location[MLIR.IR.Location() for _ in args])
+    result = MLIR.IR.@with_block body begin
+        inner = ntuple(length(args)) do i
+            value = MLIR.IR.argument(body, i)
+            arg = args[i]
+            if arg isa TracedRArray
+                TracedRArray{unwrapped_eltype(arg),ndims(arg)}((), value, size(arg))
+            else
+                TracedRNumber{unwrapped_eltype(arg)}((), value)
+            end
+        end
+        result = f(inner...)
+        result isa Union{TracedRArray,TracedRNumber} || throw(
+            ArgumentError(
+                "the decomposition of $name must return one traced array or number, got $(typeof(result))",
+            ),
+        )
+        MLIR.Dialects.func.return_(MLIR.IR.Value[result.mlir_data])
+        result
+    end
+    result_type = mlir_type(result)
+
+    decomposition = String(gensym(Symbol(name)))
+    region = MLIR.IR.Region()
+    push!(region, body)
+    MLIR.IR.@with_block MLIR.IR.body(MLIR.IR.current_module()) begin
+        MLIR.Dialects.func.func_(;
+            sym_name=decomposition,
+            function_type=MLIR.IR.FunctionType(in_tys, MLIR.IR.Type[result_type]),
+            sym_visibility=MLIR.IR.Attribute("private"),
+            body=region,
+        )
+    end
+
+    op = stablehlo.composite(
+        MLIR.IR.Value[arg.mlir_data for arg in args];
+        result_0=MLIR.IR.Type[result_type],
+        name=MLIR.IR.Attribute(String(name)),
+        composite_attributes=if isnothing(attributes)
+            nothing
+        else
+            MLIR.IR.Attribute(attributes)
+        end,
+        decomposition=MLIR.IR.FlatSymbolRefAttribute(decomposition),
+        version=MLIR.IR.Attribute(Int32(version)),
+        composite_regions=MLIR.IR.Region[],
+        location,
+    )
+    value = MLIR.IR.result(op)
+    if result isa TracedRArray
+        return TracedRArray{unwrapped_eltype(result),ndims(result)}((), value, size(result))
+    else
+        return TracedRNumber{unwrapped_eltype(result)}((), value)
+    end
 end
 
 @noinline function call(f, args...; location=mlir_stacktrace("call", @__FILE__, @__LINE__))
