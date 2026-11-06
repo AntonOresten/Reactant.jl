@@ -103,7 +103,7 @@ function Base.convert(::Type{T}, x::AbstractConcreteNumber) where {T<:Number}
     T == typeof(x) && return x
     return convert(T, to_number(x))
 end
-function Base.convert(::Type{T}, x::AbstractConcreteNumber) where {T<:ReactantFloat8}
+function Base.convert(::Type{T}, x::AbstractConcreteNumber) where {T<:ReactantNarrowFloat}
     T == typeof(x) && return x
     return convert(T, to_number(x))
 end
@@ -259,7 +259,7 @@ function Base.convert(
 end
 function Base.convert(
     ::Type{T}, x::Union{ConcretePJRTScalar{T},ConcreteIFRTScalar{T}}
-) where {T<:ReactantFloat8}
+) where {T<:ReactantNarrowFloat}
     return to_number(x)
 end
 

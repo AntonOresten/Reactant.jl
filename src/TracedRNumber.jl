@@ -209,7 +209,7 @@ function TracedRNumber{T}(x::Number) where {T}
     return Reactant.promote_to(TracedRNumber{unwrapped_eltype(T)}, x)
 end
 
-for T in Base.uniontypes(Reactant.ReactantFloat8)
+for T in Base.uniontypes(Reactant.ReactantNarrowFloat)
     @eval TracedRNumber{T}(x::$T) where {T} = Reactant.promote_to(TracedRNumber{T}, x)
 end
 

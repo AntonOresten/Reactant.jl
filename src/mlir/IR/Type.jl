@@ -243,6 +243,60 @@ function Type(::Core.Type{<:Reactant.F8E4M3FNUZ}; context::Context=current_conte
 end
 
 """
+    Type(::Core.Type{Reactant.F8E4M3}; context=current_context())
+
+Creates a f8e4m3 type in the given context. The type is owned by the context.
+"""
+function Type(::Core.Type{<:Reactant.F8E4M3}; context::Context=current_context())
+    return Type(API.mlirFloat8E4M3TypeGet(context))
+end
+
+"""
+    Type(::Core.Type{Reactant.F8E3M4}; context=current_context())
+
+Creates a f8e3m4 type in the given context. The type is owned by the context.
+"""
+function Type(::Core.Type{<:Reactant.F8E3M4}; context::Context=current_context())
+    return Type(API.mlirFloat8E3M4TypeGet(context))
+end
+
+"""
+    Type(::Core.Type{Reactant.F8E8M0FNU}; context=current_context())
+
+Creates a f8e8m0fnu type in the given context. The type is owned by the context.
+"""
+function Type(::Core.Type{<:Reactant.F8E8M0FNU}; context::Context=current_context())
+    return Type(API.mlirFloat8E8M0FNUTypeGet(context))
+end
+
+"""
+    Type(::Core.Type{Reactant.F6E2M3FN}; context=current_context())
+
+Creates a f6e2m3fn type in the given context. The type is owned by the context.
+"""
+function Type(::Core.Type{<:Reactant.F6E2M3FN}; context::Context=current_context())
+    return Type(API.mlirFloat6E2M3FNTypeGet(context))
+end
+
+"""
+    Type(::Core.Type{Reactant.F6E3M2FN}; context=current_context())
+
+Creates a f6e3m2fn type in the given context. The type is owned by the context.
+"""
+function Type(::Core.Type{<:Reactant.F6E3M2FN}; context::Context=current_context())
+    return Type(API.mlirFloat6E3M2FNTypeGet(context))
+end
+
+"""
+    Type(::Core.Type{Reactant.F4E2M1FN}; context=current_context())
+
+Creates a f4e2m1fn type in the given context. The type is owned by the context.
+"""
+function Type(::Core.Type{<:Reactant.F4E2M1FN}; context::Context=current_context())
+    return Type(API.mlirFloat4E2M1FNTypeGet(context))
+end
+
+"""
     Type(::Core.Type{Reactant.TF32}; context=current_context())
 
 Creates a tf32 type in the given context. The type is owned by the context.
@@ -285,6 +339,48 @@ isf8e5m2fnuz(type::Type) = API.mlirTypeIsAFloat8E5M2FNUZ(type)
 Checks whether the given type is an f8E4M3FNUZ type.
 """
 isf8e4m3fnuz(type::Type) = API.mlirTypeIsAFloat8E4M3FNUZ(type)
+
+"""
+    isf8e4m3(type)
+
+Checks whether the given type is an f8e4m3 type.
+"""
+isf8e4m3(type::Type) = API.mlirTypeIsAFloat8E4M3(type)
+
+"""
+    isf8e3m4(type)
+
+Checks whether the given type is an f8e3m4 type.
+"""
+isf8e3m4(type::Type) = API.mlirTypeIsAFloat8E3M4(type)
+
+"""
+    isf8e8m0fnu(type)
+
+Checks whether the given type is an f8e8m0fnu type.
+"""
+isf8e8m0fnu(type::Type) = API.mlirTypeIsAFloat8E8M0FNU(type)
+
+"""
+    isf6e2m3fn(type)
+
+Checks whether the given type is an f6e2m3fn type.
+"""
+isf6e2m3fn(type::Type) = API.mlirTypeIsAFloat6E2M3FN(type)
+
+"""
+    isf6e3m2fn(type)
+
+Checks whether the given type is an f6e3m2fn type.
+"""
+isf6e3m2fn(type::Type) = API.mlirTypeIsAFloat6E3M2FN(type)
+
+"""
+    isf4e2m1fn(type)
+
+Checks whether the given type is an f4e2m1fn type.
+"""
+isf4e2m1fn(type::Type) = API.mlirTypeIsAFloat4E2M1FN(type)
 
 """
     isbf16(type)
@@ -843,6 +939,18 @@ function julia_type(type::Type)
         Reactant.F8E5M2FNUZ
     elseif isf8e4m3fnuz(type)
         Reactant.F8E4M3FNUZ
+    elseif isf8e4m3(type)
+        Reactant.F8E4M3
+    elseif isf8e3m4(type)
+        Reactant.F8E3M4
+    elseif isf8e8m0fnu(type)
+        Reactant.F8E8M0FNU
+    elseif isf6e2m3fn(type)
+        Reactant.F6E2M3FN
+    elseif isf6e3m2fn(type)
+        Reactant.F6E3M2FN
+    elseif isf4e2m1fn(type)
+        Reactant.F4E2M1FN
     elseif isnone(type)
         Nothing
     elseif iscomplex(type)

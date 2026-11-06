@@ -140,19 +140,21 @@ function __default_init(::Type{T}, op::F) where {T,F}
     return Reactant.promote_to(TracedRNumber, Base.reduce_empty(Base.BottomRF(op), T))
 end
 
+# Converting ±Inf to a type without infinities gives NaN, which wins every comparison, so
+# these start from the type's own extremes.
 function __default_init(
-    T::Type{<:Reactant.ReactantFloat8},
+    T::Type{<:Reactant.ReactantNarrowFloat},
     ::Union{typeof(Base.min),typeof(Base.FastMath.min_fast)},
 )
-    return Reactant.promote_to(TracedRNumber{T}, typemax(Float16))
+    return Reactant.promote_to(TracedRNumber{T}, Reactant.narrow_typemax(T))
 end
 function __default_init(
-    T::Type{<:Reactant.ReactantFloat8},
+    T::Type{<:Reactant.ReactantNarrowFloat},
     ::Union{typeof(Base.max),typeof(Base.FastMath.max_fast)},
 )
-    return Reactant.promote_to(TracedRNumber{T}, typemin(Float16))
+    return Reactant.promote_to(TracedRNumber{T}, Reactant.narrow_typemin(T))
 end
-function __default_init(T::Type{<:Reactant.ReactantFloat8}, op::F) where {F}
+function __default_init(T::Type{<:Reactant.ReactantNarrowFloat}, op::F) where {F}
     return Reactant.promote_to(TracedRNumber{T}, __default_init(Float16, op))
 end
 

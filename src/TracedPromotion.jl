@@ -64,7 +64,7 @@ function promote_to(::Type{<:TracedRNumber{T}}, rhs::TracedRNumber{T2}) where {T
 end
 function promote_to(
     ::Type{<:TracedRNumber{T}}, rhs::TracedRNumber{T2}
-) where {T<:ReactantFloat8,T2}
+) where {T<:ReactantNarrowFloat,T2}
     return @opcall convert(TracedRNumber{T}, rhs)
 end
 
@@ -75,7 +75,15 @@ function promote_to(::Type{<:TracedRNumber{T}}, rhs::TracedRArray{T2,0}) where {
     return TracedRNumber{T}((), @opcall(convert(TracedRArray{T,0}, rhs)).mlir_data)
 end
 
-function promote_to(::Type{<:TracedRNumber{T}}, rhs::Number) where {T<:ReactantFloat8}
+# XLA has no FP6 literals: lowering an FP6 constant to HLO aborts the process
+function check_constant_type(::Type{T}) where {T}
+    T <: Union{F6E2M3FN,F6E3M2FN} &&
+        throw(ArgumentError("XLA cannot hold $T constants; compute in a wider type"))
+    return nothing
+end
+
+function promote_to(::Type{<:TracedRNumber{T}}, rhs::Number) where {T<:ReactantNarrowFloat}
+    check_constant_type(T)
     res = @opcall(fill(rhs))
     return @opcall convert(
         TracedRNumber{T}, TracedRNumber{unwrapped_eltype(res)}((), res.mlir_data)
@@ -87,6 +95,7 @@ function promote_to(::Type{<:TracedRNumber{T}}, rhs::Number) where {T}
 end
 
 function promote_to(::Type{<:TracedRNumber{T}}, rhs::T) where {T<:ReactantPrimitive}
+    check_constant_type(T)
     res = @opcall fill(rhs)
     return TracedRNumber{T}((), res.mlir_data)
 end

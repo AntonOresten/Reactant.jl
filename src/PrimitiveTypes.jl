@@ -3,7 +3,22 @@
 # These only exist for the purpose of lowering. Since `ReactantPrimitive` is a fixed set of
 # types, users can use these to convert their types to the primitive types supported by
 # Reactant.
-for T in (:F8E5M2, :F8E4M3FN, :F8E4M3B11FNUZ, :F8E5M2FNUZ, :F8E4M3FNUZ)
+#
+# The 6- and 4-bit types take one byte each, value in the low bits: the host layout PJRT
+# packs from and unpacks to.
+for T in (
+    :F8E5M2,
+    :F8E4M3FN,
+    :F8E4M3B11FNUZ,
+    :F8E5M2FNUZ,
+    :F8E4M3FNUZ,
+    :F8E4M3,
+    :F8E3M4,
+    :F8E8M0FNU,
+    :F6E2M3FN,
+    :F6E3M2FN,
+    :F4E2M1FN,
+)
     @eval begin
         primitive type $(T) <: AbstractFloat 8 end
 
@@ -31,26 +46,50 @@ end
 
 primitive type TF32 <: AbstractFloat 32 end # currently only used to set precision
 
-const ReactantFloat8 = Union{F8E5M2,F8E4M3FN,F8E4M3B11FNUZ,F8E5M2FNUZ,F8E4M3FNUZ}
+const ReactantFloat8 = Union{
+    F8E5M2,F8E4M3FN,F8E4M3B11FNUZ,F8E5M2FNUZ,F8E4M3FNUZ,F8E4M3,F8E3M4,F8E8M0FNU
+}
 
-function Base.convert(::Type{T}, x::inT) where {T<:ReactantFloat8,inT<:Number}
+# Floats narrower than 16 bits, with no arithmetic of their own on the host
+const ReactantNarrowFloat = Union{
+    Base.uniontypes(ReactantFloat8)...,F6E2M3FN,F6E3M2FN,F4E2M1FN
+}
+
+function Base.convert(::Type{T}, x::inT) where {T<:ReactantNarrowFloat,inT<:Number}
     @assert MLIR.IR.has_context() "currently only supported inside compiled functions"
     return promote_to(TracedRNumber{T}, x)
 end
-function Base.convert(::Type{inT}, x::T) where {T<:ReactantFloat8,inT<:Number}
+function Base.convert(::Type{inT}, x::T) where {T<:ReactantNarrowFloat,inT<:Number}
     @assert MLIR.IR.has_context() "currently only supported inside compiled functions"
     return promote_to(TracedRNumber{inT}, x)
 end
-function Base.convert(::Type{inT}, x::T) where {T<:ReactantFloat8,inT<:ReactantFloat8}
+function Base.convert(
+    ::Type{inT}, x::T
+) where {T<:ReactantNarrowFloat,inT<:ReactantNarrowFloat}
     @assert MLIR.IR.has_context() "currently only supported inside compiled functions"
     return promote_to(TracedRNumber{inT}, x)
 end
-Base.convert(::Type{T}, x::T) where {T<:ReactantFloat8} = x
+Base.convert(::Type{T}, x::T) where {T<:ReactantNarrowFloat} = x
+
+# `typemax` and `typemin` of a narrow type, as Float64: infinite where the type has
+# infinities, else its finite extremes. F8E8M0FNU is unsigned and has no zero.
+narrow_typemax(::Type{<:Union{F8E5M2,F8E4M3,F8E3M4}}) = Inf
+narrow_typemax(::Type{F8E4M3FN}) = 448.0
+narrow_typemax(::Type{F8E4M3B11FNUZ}) = 30.0
+narrow_typemax(::Type{F8E5M2FNUZ}) = 57344.0
+narrow_typemax(::Type{F8E4M3FNUZ}) = 240.0
+narrow_typemax(::Type{F8E8M0FNU}) = 2.0^127
+narrow_typemax(::Type{F6E2M3FN}) = 7.5
+narrow_typemax(::Type{F6E3M2FN}) = 28.0
+narrow_typemax(::Type{F4E2M1FN}) = 6.0
+
+narrow_typemin(::Type{T}) where {T<:ReactantNarrowFloat} = -narrow_typemax(T)
+narrow_typemin(::Type{F8E8M0FNU}) = 2.0^-127
 
 # TODO(#2254): Quantized types
 
 const ReactantFloat = Union{
-    Float16,BFloat16,Float32,Float64,Base.uniontypes(ReactantFloat8)...
+    Float16,BFloat16,Float32,Float64,Base.uniontypes(ReactantNarrowFloat)...
 }
 
 const ReactantComplexFloat = Union{Complex{Float32},Complex{Float64}}

@@ -209,6 +209,7 @@ end
 @noinline function constant(
     x::DenseArray{T,N}; location=mlir_stacktrace("constant", @__FILE__, @__LINE__)
 ) where {T<:Number,N}
+    Reactant.check_constant_type(T)
     if sizeof(x) > LARGE_CONSTANT_THRESHOLD[]
         if LARGE_CONSTANT_RAISE_ERROR[]
             error(
