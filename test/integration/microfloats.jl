@@ -1,4 +1,5 @@
 using Reactant, Microfloats, Test, Random
+using Microfloats: raw_bits, from_raw_bits
 using Reactant: Ops, TracedRNumber
 
 const MICROFLOATS = (
@@ -14,7 +15,7 @@ const MICROFLOATS = (
 
 # every finite encoding of T
 function finite_encodings(T)
-    xs = [reinterpret(T, UInt8(i)) for i in 0:(2^Microfloats.bitwidth(T) - 1)]
+    xs = [from_raw_bits(T, UInt8(i)) for i in 0:(2^Microfloats.bitwidth(T) - 1)]
     return filter(x -> isfinite(Float32(x)), xs)
 end
 
@@ -24,7 +25,7 @@ end
     x_ra = Reactant.to_rarray(x)
 
     @test eltype(x_ra) == R
-    @test reinterpret(UInt8, Array(x_ra)) == reinterpret.(UInt8, x)
+    @test reinterpret(UInt8, Array(x_ra)) == raw_bits.(x)
 
     maxall(x) = TracedRNumber{Float32}(maximum(x))
     minall(x) = TracedRNumber{Float32}(minimum(x))
@@ -39,7 +40,7 @@ end
 
         narrow(y) = TracedRNumber{R}.(y)
         @test reinterpret(UInt8, Array(@jit(narrow(Reactant.to_rarray(Float32.(x)))))) ==
-            reinterpret.(UInt8, x)
+            raw_bits.(x)
 
         # F8E8M0FNU reaches 2^127, where the sum's overflow depends on reduction order
         small = filter(v -> abs(Float32(v)) <= 2.0f0^64, x)
@@ -50,8 +51,13 @@ end
     end
 end
 
+# Only a type stored in a whole byte has bits above its value: on Julia 1.14 FP6 and FP4
+# declare their real width.
+stores_unused_bits(T) = !isdefined(Core, :bitsizeof) || Core.bitsizeof(T) == 8
+
 @testset "Microfloats: bits above a sub-byte value are cleared" begin
     for (T, mask) in ((Float4_E2M1FN, 0x0f), (Float6_E2M3FN, 0x3f), (Float6_E3M2FN, 0x3f))
+        stores_unused_bits(T) || continue
         bytes = UInt8[0x01, 0x02, 0x03, 0x04] .| ~mask
         x_ra = Reactant.to_rarray(reinterpret.(T, bytes))
         @test reinterpret(UInt8, Array(x_ra)) == bytes .& mask
