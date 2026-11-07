@@ -143,6 +143,62 @@ end
             1e-2
     end
 
+    # XLA's GPU compiler gets other formats wrong, so they run the decomposition everywhere
+    @testset "other formats: $(nameof(T)) with $(nameof(S)) per $block" for (T, S, block) in
+                                                                            (
+        (Float8_E4M3FN, Float8_E4M3FN, 16),
+        (Float4_E2M1FN, Float8_E8M0FNU, 16),
+        (Float4_E2M1FN, Float8_E4M3FN, 32),
+    )
+        a = T.(randn(rng, Float32, 64, 4))
+        b = T.(randn(rng, Float32, 64, 3))
+        sa = random_scales(S, 64 ÷ block, 4)
+        sb = random_scales(S, 64 ÷ block, 3)
+        args = Reactant.to_rarray.((a, b, sa, sb))
+        @test Array(@jit(matmul(args...))) ≈
+            transpose(dequantize(a, sa)) * dequantize(b, sb)
+        @test !occursin("xla.scaled_dot", repr(@code_hlo(matmul(args...))))
+    end
+
+    # XLA's GPU compiler gets NVFP4 wrong unless the batching dimension comes first
+    @testset "batching dimension last" begin
+        K, M, N, B = 64, 4, 3, 2
+        a = Float4_E2M1FN.(randn(rng, Float32, K, M, B))
+        b = Float4_E2M1FN.(randn(rng, Float32, K, N, B))
+        sa = random_scales(Float8_E4M3FN, K ÷ 16, M, B)
+        sb = random_scales(Float8_E4M3FN, K ÷ 16, N, B)
+        batched(a, b, sa, sb) = Ops.scaled_dot(
+            a,
+            b,
+            sa,
+            sb;
+            contracting_dimensions=([1], [1]),
+            batching_dimensions=([3], [3]),
+        )
+        args = Reactant.to_rarray.((a, b, sa, sb))
+        da, db = dequantize(a, sa), dequantize(b, sb)
+        expected = stack((transpose(da[:, :, i]) * db[:, :, i] for i in 1:B); dims=1)
+        @test Array(@jit(batched(args...))) ≈ expected
+        hlo = repr(@code_hlo(batched(args...)))
+        @test occursin("dimension_numbers = [[[1], [1]], [[0], [0]]]", hlo)
+    end
+
+    # XLA's GPU compiler aborts on an operand without a free dimension
+    @testset "vector operands" begin
+        a = Float8_E4M3FN.(randn(rng, Float32, 64, 4))
+        v = Float8_E4M3FN.(randn(rng, Float32, 64))
+        sa = random_scales(Float8_E8M0FNU, 2, 4)
+        sv = random_scales(Float8_E8M0FNU, 2)
+        args = Reactant.to_rarray.((a, v, sa, sv))
+        res = @jit(matmul(args...))
+        @test size(res) == (4,)
+        @test Array(res) ≈ transpose(dequantize(a, sa)) * dequantize(v, sv)
+        vv(v, sv) = Ops.scaled_dot(v, v, sv, sv; contracting_dimensions=([1], [1]))
+        res = @jit(vv(args[2], args[4]))
+        @test size(res) == ()
+        @test only(Array(res)) ≈ dequantize(v, sv)' * dequantize(v, sv)
+    end
+
     @testset "argument checks" begin
         a = Reactant.to_rarray(Float8_E4M3FN.(randn(rng, Float32, 64, 4)))
         s2 = Reactant.to_rarray(random_scales(Float8_E8M0FNU, 2, 4))

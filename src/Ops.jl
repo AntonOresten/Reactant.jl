@@ -1241,10 +1241,12 @@ scale's: the block size. MXFP8 is `Float8_E4M3FN` or `Float8_E5M2` elements with
 `Float4_E2M1FN` with `Float8_E4M3FN` scales per 16 (apply its per-tensor scale to the
 result).
 
-Emitted as XLA's `xla.scaled_dot` composite. XLA's GPU compiler replaces it with its
-scaled-dot op, run by Triton or cuDNN where they support the types and dimensions; other
-backends run the decomposition, which dequantizes to `Float32`. One contracting dimension
-and at most one batching dimension, as XLA's rewrite requires.
+These three formats are emitted as XLA's `xla.scaled_dot` composite. XLA's GPU compiler
+replaces it with its scaled-dot op, run by Triton or cuDNN where they support the types and
+dimensions; other backends run the decomposition, which dequantizes to `Float32`. Other
+element types, scale types and block sizes run the decomposition on every backend, since
+XLA's GPU compiler can return wrong results for them. One contracting dimension and at most
+one batching dimension, as XLA's rewrite requires.
 """
 @noinline function scaled_dot(
     lhs::TracedRArray{T1,N1},
@@ -1287,18 +1289,42 @@ and at most one batching dimension, as XLA's rewrite requires.
         end
     end
 
-    function decomposition(lhs, rhs, lhs_scale, rhs_scale)
-        lhs = dequantize_blocks(lhs, lhs_scale, only(lhs_contracting))
-        rhs = dequantize_blocks(rhs, rhs_scale, only(rhs_contracting))
-        res = dot_general(
+    if !runs_native_scaled_dot(
+        lhs, lhs_scale, only(lhs_contracting), rhs, rhs_scale, only(rhs_contracting)
+    )
+        return scaled_dot_decomposition(
             lhs,
-            rhs;
-            contracting_dimensions=(lhs_contracting, rhs_contracting),
-            batching_dimensions=(lhs_batching, rhs_batching),
+            rhs,
+            lhs_scale,
+            rhs_scale,
+            (lhs_contracting, rhs_contracting),
+            (lhs_batching, rhs_batching),
+            result_type,
         )
-        return convert(TracedRArray{result_type,ndims(res)}, res)
     end
 
+    # XLA's GPU compiler returns wrong NVFP4 results unless the batching dimension comes
+    # first, so it is moved there.
+    lhs, lhs_scale, lhs_contracting, lhs_batching = batching_first(
+        lhs, lhs_scale, lhs_contracting, lhs_batching
+    )
+    rhs, rhs_scale, rhs_contracting, rhs_batching = batching_first(
+        rhs, rhs_scale, rhs_contracting, rhs_batching
+    )
+
+    # It aborts the process on an operand whose every dimension is contracted or batched,
+    # such as the vector of a matrix-vector product. Such an operand and its scale get a
+    # trailing dimension of size 1, which the result then drops.
+    free(x, c, b) = Int[size(x, d) for d in 1:ndims(x) if d ∉ c && d ∉ b]
+    lhs_free = free(lhs, lhs_contracting, lhs_batching)
+    rhs_free = free(rhs, rhs_contracting, rhs_batching)
+    result_size = Int[Int[size(lhs, d) for d in lhs_batching]; lhs_free; rhs_free]
+    widen(x, needed) = needed ? reshape(x, size(x)..., 1) : x
+    lhs, lhs_scale = widen(lhs, isempty(lhs_free)), widen(lhs_scale, isempty(lhs_free))
+    rhs, rhs_scale = widen(rhs, isempty(rhs_free)), widen(rhs_scale, isempty(rhs_free))
+
+    contracting = (lhs_contracting, rhs_contracting)
+    batching = (lhs_batching, rhs_batching)
     dimension_numbers = MLIR.IR.Attribute(
         MLIR.IR.Attribute[
             MLIR.IR.Attribute(
@@ -1307,11 +1333,11 @@ and at most one batching dimension, as XLA's rewrite requires.
                         MLIR.IR.Attribute[MLIR.IR.Attribute(d - 1) for d in dims]
                     ) for dims in pair
                 ],
-            ) for pair in ((lhs_contracting, rhs_contracting), (lhs_batching, rhs_batching))
+            ) for pair in (contracting, batching)
         ],
     )
-    return composite(
-        decomposition,
+    res = composite(
+        (args...) -> scaled_dot_decomposition(args..., contracting, batching, result_type),
         lhs,
         rhs,
         lhs_scale,
@@ -1320,6 +1346,51 @@ and at most one batching dimension, as XLA's rewrite requires.
         attributes=Dict("dimension_numbers" => dimension_numbers),
         location,
     )
+    return collect(size(res)) == result_size ? res : reshape(res, result_size)
+end
+
+function scaled_dot_decomposition(
+    lhs, rhs, lhs_scale, rhs_scale, contracting, batching, result_type
+)
+    lhs = dequantize_blocks(lhs, lhs_scale, only(contracting[1]))
+    rhs = dequantize_blocks(rhs, rhs_scale, only(contracting[2]))
+    res = dot_general(
+        lhs, rhs; contracting_dimensions=contracting, batching_dimensions=batching
+    )
+    return convert(TracedRArray{result_type,ndims(res)}, res)
+end
+
+# Whether to hand a scaled dot to XLA, which on the GPU runs MXFP8, MXFP4 and NVFP4 natively.
+# For other scale types and block sizes it can return wrong results or crash (XLA f824cdd4 on
+# sm_121), so they run the decomposition instead. Both operands need the same scale type
+# and block size.
+function runs_native_scaled_dot(lhs, lhs_scale, lhs_k, rhs, rhs_scale, rhs_k)
+    function format(x, scale, k)
+        return native_scaled_dot_format(
+            unwrapped_eltype(x), unwrapped_eltype(scale), size(x, k) ÷ size(scale, k)
+        )
+    end
+    lhs_format = format(lhs, lhs_scale, lhs_k)
+    return !isnothing(lhs_format) && lhs_format == format(rhs, rhs_scale, rhs_k)
+end
+
+function native_scaled_dot_format(T, S, block)
+    if S === Reactant.F8E8M0FNU &&
+        block == 32 &&
+        T in (Reactant.F8E4M3FN, Reactant.F8E5M2, Reactant.F4E2M1FN)
+        return (S, block)
+    elseif S === Reactant.F8E4M3FN && block == 16 && T === Reactant.F4E2M1FN
+        return (S, block)
+    end
+    return nothing
+end
+
+# `x` and `scale` with the batching dimension, if any, moved first
+function batching_first(x, scale, contracting, batching)
+    (isempty(batching) || only(batching) == 1) && return x, scale, contracting, batching
+    perm = [only(batching); filter(!=(only(batching)), 1:ndims(x))]
+    k = Base.findfirst(==(only(contracting)), perm)
+    return transpose(x, perm), transpose(scale, perm), [k], [1]
 end
 
 # `x` times its scales, each repeated over a block along dimension `k`, in Float32
