@@ -36,3 +36,13 @@ using Reactant: TracedRNumber
         @test @jit(fn(x_ra)) ≈ (x_64 .+ 1) atol = 1e-1 rtol = 1e-1
     end
 end
+
+@testset "Custom number types inside a struct: $(T)" for T in [
+    Float8_4, Float8_E4M3FN, Float8_E4M3FNUZ
+]
+    x = T[-1.125, 0.4375, 2.5]
+    x_ra = Reactant.to_rarray((; x))
+    @test x_ra.x isa ConcreteRArray{Reactant.reactant_primitive(T),1}
+    widen(nt) = TracedRNumber{Float64}.(nt.x)
+    @test Array(@jit(widen(x_ra))) == Float64.(x)
+end

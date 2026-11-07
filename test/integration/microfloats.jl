@@ -64,6 +64,15 @@ stores_unused_bits(T) = !isdefined(Core, :bitsizeof) || Core.bitsizeof(T) == 8
     end
 end
 
+@testset "Microfloats arrays inside a struct" begin
+    x = Float4_E2M1FN.(Float32[0.5, -1, 6])
+    s = Float8_E8M0FNU.(Float32[2])
+    x_ra = Reactant.to_rarray((; x, s))
+    @test x_ra.x isa ConcreteRArray{Reactant.F4E2M1FN,1}
+    @test x_ra.s isa ConcreteRArray{Reactant.F8E8M0FNU,1}
+    @test reinterpret(UInt8, Array(x_ra.x)) == raw_bits.(x)
+end
+
 @testset "scaled_dot" begin
     rng = Random.MersenneTwister(0)
 

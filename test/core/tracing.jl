@@ -560,3 +560,16 @@ reflect_hasfield(x) = x .+ hasfield(KindOptions, :a)
     @test @jit(reflect_parentmodule(x)) ≈ [1.0 + length(string(@__MODULE__))]
     @test @jit(reflect_hasfield(x)) ≈ [2.0]
 end
+
+# A tuple type used as a type parameter can hold values rather than types.
+struct ValueTupleParameter{K,A}
+    a::A
+end
+ValueTupleParameter{K}(a::A) where {K,A} = ValueTupleParameter{K,A}(a)
+
+@testset "value tuple as a type parameter" begin
+    x_ra = Reactant.to_rarray(ValueTupleParameter{Tuple{32,:a}}([1.0, 2.0]))
+    @test x_ra isa ValueTupleParameter{Tuple{32,:a},<:ConcreteRArray{Float64,1}}
+    double(x) = x.a .* 2
+    @test Array(@jit(double(x_ra))) ≈ [2.0, 4.0]
+end

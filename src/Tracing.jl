@@ -110,12 +110,13 @@ Base.@nospecializeinfer function traced_tuple_type_inner(
         end
         throw(AssertionError("Type $T is not concrete type or concrete tuple"))
     end
-    TT = Union{Type,Core.TypeofVararg}[]
-    for i in 1:length(T.parameters)
-        st = traced_type_inner(
-            T.parameters[i], seen, mode, track_numbers, ndevices, runtime
-        )
-        push!(TT, st)
+    TT = []
+    for p in T.parameters
+        # a tuple type used as a type parameter may hold values, as in `Tuple{32,1}`
+        if p isa Union{Type,Core.TypeofVararg,TypeVar}
+            p = traced_type_inner(p, seen, mode, track_numbers, ndevices, runtime)
+        end
+        push!(TT, p)
     end
     return Tuple{TT...}
 end
@@ -508,6 +509,10 @@ Base.@nospecializeinfer function traced_type_inner(
         return A_ret2
     else
         N = ndims(A)
+        # a number type that maps to a primitive, as `to_rarray` maps it at top level
+        if mode == ArrayToConcrete && !(T <: ReactantPrimitive) && T <: Number
+            T = something(reactant_primitive(T), T)
+        end
         if mode == ArrayToConcrete && T <: ReactantPrimitive
             runtime isa Val{:PJRT} && return ConcretePJRTArray{T,N,_unwrap_val(ndevices)}
             if runtime isa Val{:IFRT}
@@ -1882,6 +1887,18 @@ Base.@nospecializeinfer function make_tracer(
             return nothing
         end
         return seen[prev]
+    end
+    if mode == ArrayToConcrete &&
+        !(eltype(RT) <: ReactantPrimitive) &&
+        eltype(RT) <: Number &&
+        reactant_primitive(eltype(RT)) !== nothing
+        # inside a struct, as `to_rarray` converts such an array at top level
+        prev´ = to_reactant_primitive.(prev)
+        runtime isa Val{:PJRT} &&
+            (return seen[prev] = ConcretePJRTArray(prev´; sharding, device, client))
+        runtime isa Val{:IFRT} &&
+            (return seen[prev] = ConcreteIFRTArray(prev´; sharding, device, client))
+        error("Unsupported runtime $runtime")
     end
     if eltype(RT) <: ReactantPrimitive
         if mode == ArrayToConcrete
